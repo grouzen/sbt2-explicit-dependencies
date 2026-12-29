@@ -18,76 +18,95 @@ object ExplicitDepsPlugin extends AutoPlugin:
 
   object autoImport extends Implicits:
     val undeclaredCompileDependencies       =
-      taskKey[Set[Dependency]]("Find Compile libraries used but not directly declared.")
-    val undeclaredCompileDependenciesTest   = taskKey[Unit]("Fail when Compile dependencies are undeclared.")
+      taskKey[Set[Dependency]]("Find libraries used but not directly declared (by Compile code, or Test code in Test).")
+    val undeclaredCompileDependenciesTest   =
+      taskKey[Unit]("Fail when libraries are used but not directly declared (by Compile code, or Test code in Test).")
     val undeclaredCompileDependenciesFilter = settingKey[ModuleFilter]("Filter undeclared dependencies.")
     val unusedCompileDependencies           =
-      taskKey[Set[Dependency]]("Find declared Compile dependencies not used by compilation.")
-    val unusedCompileDependenciesTest       = taskKey[Unit]("Fail when declared Compile dependencies are unused.")
+      taskKey[Set[Dependency]](
+        "Find declared libraries not used by Compile code (or, in Test, test-only ones not used by Test code)."
+      )
+    val unusedCompileDependenciesTest       =
+      taskKey[Unit]("Fail when declared libraries are unused (Compile ones, or in Test, test-only ones).")
     val unusedCompileDependenciesFilter     = settingKey[ModuleFilter]("Filter unused dependencies.")
 
   import autoImport.*
   override def trigger                               = allRequirements
   override def requires                              = plugins.IvyPlugin
-  override lazy val projectSettings: Seq[Setting[?]] = Seq(
-    undeclaredCompileDependencies       := Def.uncached {
+  override lazy val projectSettings: Seq[Setting[?]] =
+    Seq(
+      undeclaredCompileDependenciesFilter := DependencyFilter.moduleFilter(),
+      unusedCompileDependenciesFilter     := DependencyFilter.moduleFilter()
+    ) ++ checks(Logic.CheckedConfig.Main) ++ inConfig(Test)(checks(Logic.CheckedConfig.Test))
+
+  /**
+   * The checks of the code in `checked.config`. The filters are not set here: `Test / ...Filter` falls back to the
+   * unscoped ones.
+   */
+  private def checks(checked: Logic.CheckedConfig): Seq[Setting[?]] = Seq(
+    undeclaredCompileDependencies     := Def.uncached {
       val log = streams.value.log
       Logic.undeclared(
         name.value,
-        usedDependencies.value,
-        Logic.declared(libraryDependencies.value, log),
+        usedDependencies(checked.config).value,
+        Logic.declared(libraryDependencies.value, checked.mayUse, log),
         undeclaredCompileDependenciesFilter.value,
         log
       )
     },
-    undeclaredCompileDependenciesTest   := Def.uncached {
+    undeclaredCompileDependenciesTest := Def.uncached {
       if undeclaredCompileDependencies.value.nonEmpty then throw UndeclaredCompileDependenciesException
     },
-    undeclaredCompileDependenciesFilter := DependencyFilter.moduleFilter(),
-    unusedCompileDependencies           := Def.uncached {
+    unusedCompileDependencies         := Def.uncached {
       val log = streams.value.log
       Logic.unused(
         name.value,
-        usedDependencies.value,
-        Logic.declared(libraryDependencies.value, log),
+        usedDependencies(checked.config).value,
+        Logic.declared(libraryDependencies.value, checked.mustUse, log),
         unusedCompileDependenciesFilter.value,
         log
       )
     },
-    unusedCompileDependenciesTest       := Def.uncached {
+    unusedCompileDependenciesTest     := Def.uncached {
       if unusedCompileDependencies.value.nonEmpty then throw UnusedCompileDependenciesException
-    },
-    unusedCompileDependenciesFilter     := DependencyFilter.moduleFilter()
+    }
   )
 
-  private lazy val usedDependencies = Def.task {
+  private def usedDependencies(config: Configuration) = Def.task {
     val log           = streams.value.log
     val converter     = fileConverter.value
-    val analysis      = (Compile / compile).value.asInstanceOf[sbt.internal.inc.Analysis]
+    val analysis      = (config / compile).value.asInstanceOf[sbt.internal.inc.Analysis]
     val scala         = explicitdeps.ScalaVersion(scalaBinaryVersion.value, scalaVersion.value)
-    val modulesByPath = (Compile / externalDependencyClasspath).value.flatMap { entry =>
+    val modulesByPath = (config / externalDependencyClasspath).value.flatMap { entry =>
       entry
         .get(moduleIDStr)
         .map(Classpaths.moduleIdJsonKeyFormat.read)
         .map(module => converter.toPath(entry.data).normalize -> module)
     }.toMap
+    // Own classes and dependsOn projects (jars with exportJars) are not libraries.
+    val internalPaths =
+      (config / internalDependencyClasspath).value.map(entry => converter.toPath(entry.data).normalize).toSet
 
-    analysis.relations.allLibraryDeps.flatMap { ref =>
-      val path = converter.toPath(ref).normalize
-      modulesByPath.get(path).map(module => dependencyFromModule(module, scala)) match
-        case some @ Some(_) => some
-        case None           =>
-          val recovered = BoringStuff.jarFileToDependency(scala, log)(path.toFile)
-          recovered.foreach(_ =>
-            log.warn(
-              s"Recovered module metadata from cache files for unmatched artifact: ${path.toFile.getAbsolutePath}"
+    analysis.relations.allLibraryDeps
+      .map(ref => converter.toPath(ref).normalize)
+      .filterNot(internalPaths)
+      .flatMap { path =>
+        modulesByPath.get(path).map(module => dependencyFromModule(module, scala)) match
+          case some @ Some(_) => some
+          case None           =>
+            val recovered = BoringStuff.jarFileToDependency(scala, log)(path.toFile)
+            recovered.foreach(_ =>
+              log.warn(
+                s"Recovered module metadata from cache files for unmatched artifact: ${path.toFile.getAbsolutePath}"
+              )
             )
-          )
-          recovered.orElse {
-            log.warn(s"Could not classify used compile artifact: $path")
-            None
-          }
-    }.filterNot(dep => Set("scala-library", "scalajs-library", "scala3-library").contains(dep.name)).toSet
+            recovered.orElse {
+              log.warn(s"Could not classify used compile artifact: $path")
+              None
+            }
+      }
+      .filterNot(dep => Set("scala-library", "scalajs-library", "scala3-library").contains(dep.name))
+      .toSet
   }
 
   private def dependencyFromModule(

@@ -6,13 +6,55 @@
  */
 package explicitdeps
 
-import sbt.librarymanagement.{ Binary, Full, ModuleFilter, ModuleID }
+import sbt.librarymanagement.{ Binary, Configuration, Configurations, Full, ModuleFilter, ModuleID }
 import sbt.util.Logger
 
+import java.util.Locale
+
 object Logic {
-  def declared(libraryDeps: Seq[ModuleID], log: Logger): Set[Dependency] = {
+  private val compileConfig = Configurations.Compile.name
+  private val testConfig    = Configurations.Test.name
+  private val mainConfigs   = Set(Configurations.Compile, Configurations.Provided, Configurations.Optional).map(_.name)
+
+  /** A library declared in compile, provided or optional, by its configuration names. */
+  private val isMain: Set[String] => Boolean = _.exists(mainConfigs)
+
+  /**
+   * The configuration names a library is declared in: `compile;test->test` gives compile and test, none gives compile.
+   */
+  private[explicitdeps] def configNames(module: ModuleID): Set[String] =
+    module.configurations.fold(Set(compileConfig))(
+      _.split(";").iterator
+        .map(_.split("->").head.trim.toLowerCase(Locale.ROOT))
+        .filter(_.nonEmpty)
+        .toSet
+    )
+
+  /**
+   * The sbt configuration whose code is checked, and which declared libraries that code may use (else they are
+   * undeclared) and must use (else they are unused), by their configuration names.
+   */
+  sealed abstract class CheckedConfig(
+    val config: Configuration,
+    val mayUse: Set[String] => Boolean,
+    val mustUse: Set[String] => Boolean
+  )
+
+  object CheckedConfig {
+    case object Main extends CheckedConfig(Configurations.Compile, isMain, isMain)
+
+    /** Test code may use main and test libraries, but only test-only libraries must be used by it. */
+    case object Test
+        extends CheckedConfig(
+          Configurations.Test,
+          names => isMain(names) || names(testConfig),
+          names => names(testConfig) && !isMain(names)
+        )
+  }
+
+  def declared(libraryDeps: Seq[ModuleID], include: Set[String] => Boolean, log: Logger): Set[Dependency] = {
     val result = libraryDeps
-      .filter(isCompileDependency)
+      .filter(module => include(configNames(module)))
       .filterNot(isScalaLibrary)
       .map { module =>
         val crossVersion =
@@ -43,13 +85,13 @@ object Logic {
   def unused(
     project: String,
     used: Set[Dependency],
-    declared: Set[Dependency],
+    required: Set[Dependency],
     filter: ModuleFilter,
     log: Logger
   ): Set[Dependency] =
     report(
       project,
-      declared diff used,
+      required diff used,
       filter,
       "The following libraries are declared in libraryDependencies but are not needed for compilation",
       "The project has no unused dependencies declared in libraryDependencies. Good job!",
@@ -73,10 +115,6 @@ object Logic {
     result
   }
 
-  private def isScalaLibrary(module: ModuleID): Boolean      =
+  private def isScalaLibrary(module: ModuleID): Boolean =
     Set("scala-library", "scalajs-library", "scala3-library").contains(module.name)
-  private def isCompileDependency(module: ModuleID): Boolean =
-    module.configurations.forall(
-      _.split("; ?").exists(c => c.startsWith("compile") || c.startsWith("provided") || c.startsWith("optional"))
-    )
 }
