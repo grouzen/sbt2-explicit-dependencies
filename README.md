@@ -13,6 +13,10 @@ The plugin detects two kinds of compile-time dependency drift:
 - `unusedCompileDependencies` reports Compile-relevant direct dependencies not
   used by compilation.
 
+The same tasks scoped to `Test` (`Test / undeclaredCompileDependencies`,
+`Test / unusedCompileDependencies`) check test code; the Use section below
+says which libraries they consider.
+
 It intentionally analyses compile-time use only; runtime-only dependencies
 such as JDBC drivers should be declared in the `Runtime` configuration.
 
@@ -51,10 +55,34 @@ non-empty. Suppress accepted findings independently with
 unusedCompileDependenciesFilter -= moduleFilter("org.example", "known-runtime-api")
 ```
 
-The plugin analyses the libraries observed by **Compile** compiler analysis.
-Compile, Provided, and Optional declarations are considered; Test and Runtime
-dependencies are not. It cannot infer dependencies used only through
-reflection, service loading, or external configuration.
+The unscoped tasks analyse the libraries observed by **Compile** compiler
+analysis. Compile, Provided, and Optional declarations are considered; Test and
+Runtime dependencies are not.
+
+The tasks scoped to `Test` analyse the libraries observed by **Test** compiler
+analysis:
+
+```text
+Test / undeclaredCompileDependenciesTest
+Test / unusedCompileDependenciesTest
+```
+
+- Undeclared: test code may use libraries declared in Compile, Provided,
+  Optional, or Test.
+- Unused: only test-only libraries are reported, those declared in Test and not
+  also in Compile, Provided, or Optional. A `"compile;test"` library that only
+  main code uses is not reported.
+
+The Test tasks have no filters of their own: `Test / unusedCompileDependenciesFilter`
+falls back to the unscoped filter (and, through sbt's Runtime and Compile
+delegation, to a `Compile / unusedCompileDependenciesFilter`). To filter the
+Test checks only, set the filter with `:=` in `Test`.
+
+Configuration names are compared exactly (`"compile->default"` is Compile,
+`"compile-internal"` is not); a library without a configuration is Compile.
+The project's own classes and the projects it `dependsOn` are not libraries and
+are skipped. The plugin cannot infer dependencies used only through reflection,
+service loading, or external configuration.
 
 ## Compatibility and maintenance
 

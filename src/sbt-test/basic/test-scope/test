@@ -1,0 +1,34 @@
+# Main and test code use only declared libraries; a compile;test library used by main code only is fine.
+> app/undeclaredCompileDependenciesTest
+> app/unusedCompileDependenciesTest
+> app/Test/undeclaredCompileDependenciesTest
+> app/Test/unusedCompileDependenciesTest
+> core/Test/unusedCompileDependenciesTest
+# Own classes and dependsOn jars are skipped, not logged as unclassified.
+> checkClassified
+
+# Test code uses cats-kernel, which only comes transitively.
+$ copy-file changes/UndeclaredCheck.scala app/src/test/scala/UndeclaredCheck.scala
+-> app/Test/undeclaredCompileDependenciesTest
+> app/undeclaredCompileDependenciesTest
+$ delete app/src/test/scala/UndeclaredCheck.scala
+> app/Test/undeclaredCompileDependenciesTest
+
+# A test-only library that test code does not use. Settings come from files: sbt 1.3 scripted drops the quotes of `set`.
+$ copy-file changes/unused-test-library.sbt app/unused-test-library.sbt
+> reload
+-> app/Test/unusedCompileDependenciesTest
+> app/unusedCompileDependenciesTest
+
+# The Test check uses the unscoped filter.
+$ copy-file changes/unused-filter.sbt app/unused-filter.sbt
+> reload
+> app/Test/unusedCompileDependenciesTest
+
+# Through sbt's Runtime and Compile delegation, the Test check also uses a Compile filter.
+$ delete app/unused-filter.sbt
+> reload
+-> app/Test/unusedCompileDependenciesTest
+$ copy-file changes/compile-unused-filter.sbt app/compile-unused-filter.sbt
+> reload
+> app/Test/unusedCompileDependenciesTest
